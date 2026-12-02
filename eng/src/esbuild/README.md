@@ -79,10 +79,53 @@ Absolute source and destination directories are also supported. Relative destina
 Only matching files are copied, preserving their paths relative to the source directory.
 Existing files are overwritten. A mapping with no matching files produces an esbuild warning;
 filesystem failures fail the build. Patterns must not match files outside the source directory.
-Copying runs after every build, including rebuilds, but does not independently watch assets
-or delete stale destination files.
+Copying runs after every build, including rebuilds, but does not independently watch assets.
+Stale destination files are kept unless the asset sets `clean`.
 Destinations nested inside their source directory are excluded from source matches,
 preventing previous output from being copied again on rebuilds.
+
+## Cleaning Destinations
+
+An asset's optional `clean` removes stale files from its destination before copying, so
+files deleted from the source also disappear from the output on builds and watch rebuilds:
+
+| `clean` | Behavior |
+| --- | --- |
+| `true` | Remove the whole destination directory |
+| `relativePath => relativePath.endsWith('.md')` | Remove only existing destination files for which the callback returns true |
+
+The callback receives each existing destination file's path relative to `to`, using
+forward slashes; directories are kept, and links are removed without being followed.
+Every asset's cleaning runs before any asset is copied, so mappings sharing or nesting
+destinations do not remove each other's output.
+
+Cleaning requires `outdir` or `outfile`. The destination must be inside, and not equal to,
+the output directory (also after resolving links), and must not contain the asset's source
+directory or `outfile`; otherwise the build fails. With `outdir`, use a dedicated asset
+directory, because esbuild output written there would also be removed.
+
+## Transforming Contents
+
+An asset's optional `transform` rewrites each matched file before it is written. It receives
+the source contents as a `Uint8Array` (a Node.js `Buffer` at runtime) and `{ relativePath, source, destination }`, and returns
+(or resolves to) a string or `Uint8Array`:
+
+```js
+copyPlugin({
+    assets: [
+        {
+            from: './resources/agents',
+            to: './agents',
+            include: '**/*.agent.md',
+            clean: true,
+            transform: contents => new TextDecoder().decode(contents).replace(/^---\n/, '---\nuser-invocable: false\n'),
+        },
+    ],
+});
+```
+
+Transformed files keep the source permissions on POSIX before any `mode` override. Callback
+errors and other return types fail the build, as does transforming a file onto its own source.
 
 ## Destination Permissions
 

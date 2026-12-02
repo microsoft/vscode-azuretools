@@ -20,7 +20,29 @@ export interface CopyAsset {
      * Ignored on Windows.
      */
     mode?: number | ((currentMode: number) => number);
+    /**
+     * Removes stale files from the destination before every build's copies. `true` removes the whole
+     * destination directory; a callback removes only existing destination files for which it returns true.
+     * The destination must be inside esbuild's outdir (or the directory containing outfile).
+     */
+    clean?: boolean | ((relativePath: string) => boolean);
+    /**
+     * Rewrites each matched file's contents before writing it to the destination.
+     * Contents are a Node.js Buffer at runtime; the public type avoids requiring Node.js types.
+     */
+    transform?: (contents: Uint8Array, file: CopyTransformFile) => CopyTransformResult | Promise<CopyTransformResult>;
 }
+
+export interface CopyTransformFile {
+    /** Path relative to the asset's from and to directories, using forward slashes. */
+    relativePath: string;
+    /** Absolute source path. */
+    source: string;
+    /** Absolute destination path. */
+    destination: string;
+}
+
+export type CopyTransformResult = string | Uint8Array;
 
 export interface CopyPluginOptions {
     assets: CopyAsset[];
@@ -32,7 +54,7 @@ interface ResolvedCopyAsset extends CopyAsset {
 
 /**
  * Copies assets after every build using Node.js glob and filesystem APIs.
- * Does not independently watch assets or remove previously copied files.
+ * Does not independently watch assets. Previously copied files are removed only for assets with `clean`.
  */
 export function copyPlugin(options: CopyPluginOptions): Plugin {
     return {
@@ -48,10 +70,19 @@ export function copyPlugin(options: CopyPluginOptions): Plugin {
                 outputDir = path.dirname(path.resolve(workingDir, outfile));
             }
 
-            const assets = options.assets.map(asset => resolveAsset(asset, workingDir, outputDir));
+            const outputFile = outfile === undefined ? undefined : path.resolve(workingDir, outfile);
+            const assets = options.assets.map(asset => resolveAsset(asset, workingDir, outputDir, outputFile));
 
             build.onEnd(async () => {
                 const warnings: { text: string }[] = [];
+
+                // Clean every destination before copying so cleaned mappings cannot remove other mappings' output.
+                for (const asset of assets) {
+                    // resolveAsset requires an output directory for cleaned assets.
+                    if (asset.clean && outputDir !== undefined) {
+                        await cleanDestination(asset, outputDir);
+                    }
+                }
 
                 for (const asset of assets) {
                     const copied = await copyAsset(asset);
@@ -69,7 +100,12 @@ export function copyPlugin(options: CopyPluginOptions): Plugin {
     };
 }
 
-function resolveAsset(asset: CopyAsset, workingDir: string, outputDir: string | undefined): ResolvedCopyAsset {
+function resolveAsset(
+    asset: CopyAsset,
+    workingDir: string,
+    outputDir: string | undefined,
+    outputFile: string | undefined,
+): ResolvedCopyAsset {
     if (!asset.from || !asset.to) {
         throw new Error('copyPlugin requires non-empty source and destination directories.');
     }
@@ -82,12 +118,90 @@ function resolveAsset(asset: CopyAsset, workingDir: string, outputDir: string | 
         validateMode(asset.mode);
     }
 
-    return {
+    if (asset.transform !== undefined && typeof asset.transform !== 'function') {
+        throw new Error('copyPlugin transform must be a function.');
+    }
+
+    const resolved: ResolvedCopyAsset = {
         from: path.resolve(workingDir, asset.from),
         to: path.resolve(outputDir ?? workingDir, asset.to),
         include: asset.include ?? '**/*',
         mode: asset.mode,
+        clean: asset.clean,
+        transform: asset.transform,
     };
+
+    if (resolved.clean !== undefined && typeof resolved.clean !== 'boolean' && typeof resolved.clean !== 'function') {
+        throw new Error('copyPlugin clean must be a boolean or a function.');
+    }
+
+    if (resolved.clean) {
+        if (outputDir === undefined) {
+            throw new Error('copyPlugin clean requires outdir or outfile.');
+        }
+
+        validateCleanDestination(resolved.to, resolved.from, outputDir);
+
+        if (outputFile !== undefined && isWithin(resolved.to, outputFile)) {
+            throw new Error(`copyPlugin clean destination must not contain the build output file: ${resolved.to}`);
+        }
+    }
+
+    return resolved;
+}
+
+function validateCleanDestination(destination: string, source: string, outputDir: string): void {
+    if (destination === outputDir || !isWithin(outputDir, destination)) {
+        throw new Error(`copyPlugin clean destination must be inside the build output directory: ${destination}`);
+    }
+
+    if (isWithin(destination, source)) {
+        throw new Error(`copyPlugin clean destination must not contain the source directory: ${destination}`);
+    }
+}
+
+async function cleanDestination(asset: ResolvedCopyAsset, outputDir: string): Promise<void> {
+    const destination = await realpathOrUndefined(asset.to);
+    if (destination === undefined) {
+        return;
+    }
+
+    // Re-check resolved paths so links cannot redirect deletion outside the output directory or into the source.
+    validateCleanDestination(
+        destination,
+        await realpathOrUndefined(asset.from) ?? asset.from,
+        await realpathOrUndefined(outputDir) ?? outputDir,
+    );
+
+    if (asset.clean === true) {
+        await fs.rm(asset.to, { recursive: true, force: true });
+    } else if (typeof asset.clean === 'function') {
+        await removeMatchingFiles(asset.to, '', asset.clean);
+    }
+}
+
+async function removeMatchingFiles(directory: string, relativeDirectory: string, predicate: (relativePath: string) => boolean): Promise<void> {
+    for (const entry of await fs.readdir(path.join(directory, relativeDirectory), { withFileTypes: true })) {
+        const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+
+        if (entry.isDirectory()) {
+            await removeMatchingFiles(directory, relative, predicate);
+        } else if (predicate(relative)) {
+            // Links are removed without being followed.
+            await fs.rm(path.join(directory, relative), { force: true });
+        }
+    }
+}
+
+async function realpathOrUndefined(file: string): Promise<string | undefined> {
+    try {
+        return await fs.realpath(file);
+    } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+            return undefined;
+        }
+        throw error;
+    }
 }
 
 async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
@@ -121,13 +235,49 @@ async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
         const destination = path.join(asset.to, relative);
 
         await fs.mkdir(path.dirname(destination), { recursive: true });
-        await fs.copyFile(source, destination);
+
+        if (asset.transform) {
+            await writeTransformed(asset.transform, source, destination, relative, sourceStats);
+        } else {
+            await fs.copyFile(source, destination);
+        }
+
         await setDestinationMode(destination, sourceStats, asset.mode);
 
         copied = true;
     }
 
     return copied;
+}
+
+async function writeTransformed(
+    transform: NonNullable<CopyAsset['transform']>,
+    source: string,
+    destination: string,
+    relative: string,
+    sourceStats: Stats,
+): Promise<void> {
+    const destinationStats = await fs.stat(destination).catch(() => undefined);
+    if (sourceStats.dev === destinationStats?.dev && sourceStats.ino === destinationStats.ino) {
+        throw new Error(`copyPlugin cannot transform a file onto its own source: ${destination}`);
+    }
+
+    const contents = await transform(await fs.readFile(source), {
+        relativePath: relative.split(path.sep).join('/'),
+        source,
+        destination,
+    });
+
+    if (typeof contents !== 'string' && !(contents instanceof Uint8Array)) {
+        throw new Error(`copyPlugin transform must return a string or Uint8Array: ${source}`);
+    }
+
+    await fs.writeFile(destination, contents);
+
+    if (process.platform !== 'win32') {
+        // Match copyFile, which applies source permissions even to existing destinations.
+        await fs.chmod(destination, sourceStats.mode & 0o7777);
+    }
 }
 
 async function setDestinationMode(destination: string, sourceStats: Stats, mode: CopyAsset['mode']): Promise<void> {
