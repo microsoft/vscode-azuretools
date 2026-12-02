@@ -15,6 +15,13 @@ export interface CopyAsset {
     to: string;
     /** Globs relative to from. Defaults to all files recursively; matching files retain their relative paths. */
     include?: string | string[];
+    /** Globs relative to from that are not copied. Excluding a directory also excludes everything beneath it. */
+    exclude?: string | string[];
+    /**
+     * Decides whether each matched, non-excluded file is copied. Receives the path relative to from (using
+     * forward slashes) and the absolute source path. Errors fail the build.
+     */
+    filter?: (relativePath: string, source: string) => boolean | Promise<boolean>;
     /**
      * POSIX destination permissions: an exact mode or a callback transforming the current permission bits.
      * Ignored on Windows.
@@ -122,10 +129,16 @@ function resolveAsset(
         throw new Error('copyPlugin transform must be a function.');
     }
 
+    if (asset.filter !== undefined && typeof asset.filter !== 'function') {
+        throw new Error('copyPlugin filter must be a function.');
+    }
+
     const resolved: ResolvedCopyAsset = {
         from: path.resolve(workingDir, asset.from),
         to: path.resolve(outputDir ?? workingDir, asset.to),
         include: asset.include ?? '**/*',
+        exclude: asset.exclude,
+        filter: asset.filter,
         mode: asset.mode,
         clean: asset.clean,
         transform: asset.transform,
@@ -212,6 +225,13 @@ async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
         files.push(file);
     }
 
+    const excluded = new Set<string>();
+    if (asset.exclude !== undefined) {
+        for await (const file of fs.glob(asset.exclude, { cwd: asset.from })) {
+            excluded.add(path.resolve(asset.from, file));
+        }
+    }
+
     const destinationIsNested = path.relative(asset.from, asset.to) !== ''
         && isWithin(asset.from, asset.to);
     let copied = false;
@@ -227,6 +247,10 @@ async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
             continue;
         }
 
+        if (isExcluded(excluded, asset.from, source)) {
+            continue;
+        }
+
         const sourceStats = await fs.stat(source);
         if (!sourceStats.isFile()) {
             continue;
@@ -234,6 +258,16 @@ async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
 
         const relative = path.relative(asset.from, source);
         const destination = path.join(asset.to, relative);
+
+        if (asset.filter) {
+            const keep = await asset.filter(relative.split(path.sep).join('/'), source);
+            if (typeof keep !== 'boolean') {
+                throw new Error(`copyPlugin filter must return a boolean: ${source}`);
+            }
+            if (!keep) {
+                continue;
+            }
+        }
 
         await fs.mkdir(path.dirname(destination), { recursive: true });
 
@@ -249,6 +283,17 @@ async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {
     }
 
     return copied;
+}
+
+function isExcluded(excluded: Set<string>, sourceDir: string, source: string): boolean {
+    // Check the file and each ancestor below the source directory, so excluded directories exclude their contents.
+    for (let current = source; isWithin(sourceDir, current) && current !== sourceDir; current = path.dirname(current)) {
+        if (excluded.has(current)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 async function writeTransformed(

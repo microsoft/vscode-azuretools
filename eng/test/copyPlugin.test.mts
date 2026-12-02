@@ -208,6 +208,56 @@ describe('copyPlugin', () => {
         (await fs.readFile(path.join(root, 'outside/kept.svg'), 'utf8')).should.equal('kept');
     });
 
+    it('skips excluded paths and files rejected by filter', async () => {
+        const { root, write } = await fixture();
+        await write('generated/upgrade/plan.md', 'plan');
+        await write('generated/upgrade/skills/a/SKILL.md', 'skill');
+        await write('generated/upgrade/notes/skills.md', 'notes');
+        await write('generated/agents/ours.agent.md', 'ours');
+        await write('generated/agents/theirs.agent.md', 'theirs');
+        const filtered: [string, string][] = [];
+        const result = await build(config(root, [
+            { from: 'generated/upgrade', to: 'upgrade', exclude: 'skills' },
+            { from: 'generated/upgrade', to: 'upgrade-glob', exclude: ['skills/**', '*.txt'] },
+            {
+                from: 'generated/agents', to: 'prompts', include: '*.agent.md',
+                filter: (relativePath, source) => {
+                    filtered.push([relativePath, source]);
+                    return Promise.resolve(relativePath !== 'ours.agent.md');
+                },
+            },
+            { from: 'generated/agents', to: 'none', filter: () => false },
+        ]));
+        result.warnings.map(warning => warning.text).should.deep.equal([
+            'copyPlugin: No files matched "**/*" in ' + path.join(root, 'generated/agents') + '.',
+        ]);
+        for (const destination of ['upgrade', 'upgrade-glob']) {
+            (await fs.readFile(path.join(root, 'dist', destination, 'plan.md'), 'utf8')).should.equal('plan');
+            (await fs.readFile(path.join(root, 'dist', destination, 'notes/skills.md'), 'utf8')).should.equal('notes');
+            await fs.stat(path.join(root, 'dist', destination, 'skills')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+        }
+        filtered.sort().should.deep.equal([
+            ['ours.agent.md', path.join(root, 'generated/agents/ours.agent.md')],
+            ['theirs.agent.md', path.join(root, 'generated/agents/theirs.agent.md')],
+        ]);
+        await fs.stat(path.join(root, 'dist/prompts/ours.agent.md')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+        (await fs.readFile(path.join(root, 'dist/prompts/theirs.agent.md'), 'utf8')).should.equal('theirs');
+    });
+
+    it('surfaces filter errors and invalid filter results', async () => {
+        const { root, write } = await fixture();
+        await write('skills/run.exe', 'binary');
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: relativePath => { throw new Error(`disallowed skill file: ${relativePath}`); },
+        }])).should.be.rejectedWith(/disallowed skill file: run\.exe/);
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: () => 'yes' as unknown as boolean,
+        }])).should.be.rejectedWith(/filter must return a boolean/);
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: true as unknown as () => boolean,
+        }])).should.be.rejectedWith(/filter must be a function/);
+    });
+
     it('transforms matched file contents', async () => {
         const { root, write } = await fixture();
         await write('agents/reviewer.agent.md', '---\nname: reviewer\n---\nBody');
