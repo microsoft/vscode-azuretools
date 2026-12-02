@@ -205,7 +205,50 @@ describe('copyPlugin', () => {
         await fs.mkdir(path.join(root, 'dist'), { recursive: true });
         await fs.symlink(path.join(root, 'outside'), path.join(root, 'dist/linked'), process.platform === 'win32' ? 'junction' : 'dir');
         await build(config(root, [{ from: 'assets', to: 'linked', clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
+        await build(config(root, [{ from: 'assets', to: 'linked/icons', clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
+        (await fs.readdir(path.join(root, 'outside'))).should.deep.equal(['kept.svg']);
         (await fs.readFile(path.join(root, 'outside/kept.svg'), 'utf8')).should.equal('kept');
+    });
+
+    it('rejects clean destinations containing a linked outfile', async function () {
+        const { root, write } = await fixture();
+        await write('assets/icon.svg', 'icon');
+        await write('dist/assets/bundle.js', 'bundle');
+        try {
+            await fs.symlink(path.join(root, 'dist/assets/bundle.js'), path.join(root, 'dist/bundle.js'), 'file');
+        } catch (error) {
+            // Creating file symlinks on Windows requires Developer Mode or elevation.
+            if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+                this.skip();
+            }
+            throw error;
+        }
+        await build(config(root, [{ from: 'assets', to: 'assets', clean: true }], { outdir: undefined, outfile: 'dist/bundle.js' }))
+            .should.be.rejectedWith(/must not contain the build output file/);
+        (await fs.readFile(path.join(root, 'dist/assets/bundle.js'), 'utf8')).should.equal('bundle');
+    });
+
+    it('cleans before any copyPlugin instance copies', async () => {
+        const { root, write } = await fixture();
+        await write('first/a.svg', 'a');
+        await write('second/b.svg', 'b');
+        await write('dist/icons/stale.svg', 'stale');
+        await write('dist/icons/a/stale.svg', 'stale');
+        const ctx = await context(config(root, [], {
+            plugins: [
+                copyPlugin({ assets: [{ from: 'first', to: 'icons/a', clean: relativePath => relativePath.endsWith('.svg') }] }),
+                copyPlugin({ assets: [{ from: 'second', to: 'icons', clean: true }] }),
+            ],
+        }));
+        try {
+            for (let i = 0; i < 2; i++) {
+                await ctx.rebuild();
+                (await fs.readdir(path.join(root, 'dist/icons'), { recursive: true })).map(file => file.replaceAll('\\', '/')).sort()
+                    .should.deep.equal(['a', 'a/a.svg', 'b.svg']);
+            }
+        } finally {
+            await ctx.dispose();
+        }
     });
 
     it('skips excluded paths and files rejected by filter', async () => {

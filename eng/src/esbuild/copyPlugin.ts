@@ -28,7 +28,7 @@ export interface CopyAsset {
      */
     mode?: number | ((currentMode: number) => number);
     /**
-     * Removes stale files from the destination before every build's copies. `true` removes the whole
+     * Removes stale files from the destination when every build starts, before any copies. `true` removes the whole
      * destination directory; a callback removes only existing destination files for which it returns true.
      * The destination must be inside esbuild's outdir (or the directory containing outfile).
      */
@@ -79,17 +79,33 @@ export function copyPlugin(options: CopyPluginOptions): Plugin {
 
             const outputFile = outfile === undefined ? undefined : path.resolve(workingDir, outfile);
             const assets = options.assets.map(asset => resolveAsset(asset, workingDir, outputDir, outputFile));
+            let cleanFailed = false;
+
+            // esbuild finishes every plugin's start callbacks before building, and end callbacks run afterward,
+            // so cleaning cannot remove output copied by this or any other copyPlugin instance.
+            build.onStart(async () => {
+                cleanFailed = false;
+
+                try {
+                    for (const asset of assets) {
+                        // resolveAsset requires an output directory for cleaned assets.
+                        if (asset.clean && outputDir !== undefined) {
+                            await cleanDestination(asset, outputDir, outputFile);
+                        }
+                    }
+                } catch (error) {
+                    cleanFailed = true;
+                    throw error;
+                }
+            });
 
             build.onEnd(async () => {
-                const warnings: { text: string }[] = [];
-
-                // Clean every destination before copying so cleaned mappings cannot remove other mappings' output.
-                for (const asset of assets) {
-                    // resolveAsset requires an output directory for cleaned assets.
-                    if (asset.clean && outputDir !== undefined) {
-                        await cleanDestination(asset, outputDir);
-                    }
+                // esbuild still runs end callbacks when a start callback fails; never copy into a rejected destination.
+                if (cleanFailed) {
+                    return;
                 }
+
+                const warnings: { text: string }[] = [];
 
                 for (const asset of assets) {
                     const copied = await copyAsset(asset);
@@ -174,18 +190,15 @@ function validateCleanDestination(destination: string, source: string, outputDir
     }
 }
 
-async function cleanDestination(asset: ResolvedCopyAsset, outputDir: string): Promise<void> {
-    const destination = await realpathOrUndefined(asset.to);
-    if (destination === undefined) {
-        return;
-    }
+async function cleanDestination(asset: ResolvedCopyAsset, outputDir: string, outputFile: string | undefined): Promise<void> {
+    // Re-check resolved paths so links cannot redirect deletion or later copies outside the output directory,
+    // into the source, or onto the output file. Missing destinations are checked through their existing ancestors.
+    const destination = await resolveLinks(asset.to);
+    validateCleanDestination(destination, await resolveLinks(asset.from), await resolveLinks(outputDir));
 
-    // Re-check resolved paths so links cannot redirect deletion outside the output directory or into the source.
-    validateCleanDestination(
-        destination,
-        await realpathOrUndefined(asset.from) ?? asset.from,
-        await realpathOrUndefined(outputDir) ?? outputDir,
-    );
+    if (outputFile !== undefined && isWithin(destination, await resolveLinks(outputFile))) {
+        throw new Error(`copyPlugin clean destination must not contain the build output file: ${asset.to}`);
+    }
 
     if (asset.clean === true) {
         await fs.rm(asset.to, { recursive: true, force: true });
@@ -194,8 +207,29 @@ async function cleanDestination(asset: ResolvedCopyAsset, outputDir: string): Pr
     }
 }
 
+async function resolveLinks(file: string): Promise<string> {
+    const resolved = await realpathOrUndefined(file);
+    if (resolved !== undefined) {
+        return resolved;
+    }
+
+    const parent = path.dirname(file);
+    return parent === file ? file : path.join(await resolveLinks(parent), path.basename(file));
+}
+
 async function removeMatchingFiles(directory: string, relativeDirectory: string, predicate: (relativePath: string) => boolean): Promise<void> {
-    for (const entry of await fs.readdir(path.join(directory, relativeDirectory), { withFileTypes: true })) {
+    let entries;
+    try {
+        entries = await fs.readdir(path.join(directory, relativeDirectory), { withFileTypes: true });
+    } catch (error) {
+        // Another copyPlugin instance may concurrently remove the directory while cleaning.
+        if (isNotFound(error)) {
+            return;
+        }
+        throw error;
+    }
+
+    for (const entry of entries) {
         const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
 
         if (entry.isDirectory()) {
@@ -211,11 +245,15 @@ async function realpathOrUndefined(file: string): Promise<string | undefined> {
     try {
         return await fs.realpath(file);
     } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        if (isNotFound(error)) {
             return undefined;
         }
         throw error;
     }
+}
+
+function isNotFound(error: unknown): boolean {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 async function copyAsset(asset: ResolvedCopyAsset): Promise<boolean> {

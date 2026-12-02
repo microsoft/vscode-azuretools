@@ -121,13 +121,16 @@ files deleted from the source also disappear from the output on builds and watch
 
 The callback receives each existing destination file's path relative to `to`, using
 forward slashes; directories are kept, and links are removed without being followed.
-Every asset's cleaning runs before any asset is copied, so mappings sharing or nesting
-destinations do not remove each other's output.
+Cleaning runs when each build starts, before esbuild writes output and before any asset is
+copied, so mappings sharing or nesting destinations, including mappings in other
+`copyPlugin` instances in the same build, do not remove each other's output.
 
 Cleaning requires `outdir` or `outfile`. The destination must be inside, and not equal to,
-the output directory (also after resolving links), and must not contain the asset's source
-directory or `outfile`; otherwise the build fails. With `outdir`, use a dedicated asset
-directory, because esbuild output written there would also be removed.
+the output directory (also after resolving links, including the existing ancestors of a
+missing destination), and must not contain the asset's source directory or `outfile`;
+otherwise the build fails without copying that plugin's assets. With `outdir`, use a
+dedicated asset directory, because esbuild output there is also removed and only
+rewritten by a successful build.
 
 ## Transforming Contents
 
