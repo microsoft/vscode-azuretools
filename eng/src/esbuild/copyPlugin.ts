@@ -151,7 +151,8 @@ function resolveAsset(
 }
 
 function validateCleanDestination(destination: string, source: string, outputDir: string): void {
-    if (destination === outputDir || !isWithin(outputDir, destination)) {
+    // path.relative also handles platform case-insensitivity when detecting the output directory itself.
+    if (path.relative(outputDir, destination) === '' || !isWithin(outputDir, destination)) {
         throw new Error(`copyPlugin clean destination must be inside the build output directory: ${destination}`);
     }
 

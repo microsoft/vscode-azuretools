@@ -194,7 +194,7 @@ describe('copyPlugin', () => {
         const { root, write } = await fixture();
         await write('assets/icon.svg', 'icon');
         await write('outside/kept.svg', 'kept');
-        for (const to of ['.', '..', '../outside', path.join(root, 'outside')]) {
+        for (const to of ['.', '../DIST', '..', '../outside', path.join(root, 'outside')]) {
             await build(config(root, [{ from: 'assets', to, clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
         }
         await build(config(root, [{ from: 'dist/assets', to: 'assets', clean: true }])).should.be.rejectedWith(/must not contain the source directory/);
