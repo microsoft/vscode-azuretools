@@ -278,6 +278,7 @@ export const ignoresConfig: EslintConfig = globalIgnores([
     '.mocharc.cjs',
     'main.js',
     'main.mjs',
+    'scripts/**',
     '**/test/testProjects/**'
 ]);
 

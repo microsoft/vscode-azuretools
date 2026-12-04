@@ -76,13 +76,84 @@ Relative destinations resolve against `outdir`, or the directory containing `out
 Absolute source and destination directories are also supported. Relative destinations require
 `outdir` or `outfile`.
 
-Only matching files are copied, preserving their paths relative to the source directory.
+Only matching files are copied (see [Excluding and Filtering Files](#excluding-and-filtering-files)), preserving their paths relative to the source directory.
 Existing files are overwritten. A mapping with no matching files produces an esbuild warning;
 filesystem failures fail the build. Patterns must not match files outside the source directory.
-Copying runs after every build, including rebuilds, but does not independently watch assets
-or delete stale destination files.
+Copying runs after every build, including rebuilds, but does not independently watch assets.
+Stale destination files are kept unless the asset sets `clean`.
 Destinations nested inside their source directory are excluded from source matches,
 preventing previous output from being copied again on rebuilds.
+
+## Excluding and Filtering Files
+
+An asset's optional `exclude` (globs relative to `from`, a string or array of strings) skips
+matching paths; excluding a directory also skips everything beneath it. Its optional `filter`
+runs for each remaining file, receiving the path relative to `from` (using forward slashes)
+and the absolute source path, and returns (or resolves to) whether to copy it:
+
+```js
+copyPlugin({
+    assets: [
+        { from: './generated/upgrade', to: './upgrade', exclude: 'skills' },
+        {
+            from: './generated/agents',
+            to: './prompts',
+            include: '*.agent.md',
+            filter: relativePath => !ownAgents.has(relativePath),
+        },
+    ],
+});
+```
+
+Filtering runs before `transform`. Callback errors and non-boolean results fail the build,
+so `filter` can also reject disallowed files. A mapping whose files are all excluded or
+filtered out produces the same warning as one with no matches.
+
+## Cleaning Destinations
+
+An asset's optional `clean` removes stale files from its destination before copying, so
+files deleted from the source also disappear from the output on builds and watch rebuilds:
+
+| `clean` | Behavior |
+| --- | --- |
+| `true` | Remove the whole destination directory |
+| `relativePath => relativePath.endsWith('.md')` | Remove only existing destination files for which the callback returns true |
+
+The callback receives each existing destination file's path relative to `to`, using
+forward slashes; directories are kept, and links are removed without being followed.
+Cleaning runs when each build starts, before esbuild writes output and before any asset is
+copied, so mappings sharing or nesting destinations, including mappings in other
+`copyPlugin` instances in the same build, do not remove each other's output.
+
+Cleaning requires `outdir` or `outfile`. The destination must be inside, and not equal to,
+the output directory (also after resolving links, including the existing ancestors of a
+missing destination), and must not contain the asset's source directory or `outfile`;
+otherwise the build fails without copying that plugin's assets. With `outdir`, use a
+dedicated asset directory, because esbuild output there is also removed and only
+rewritten by a successful build.
+
+## Transforming Contents
+
+An asset's optional `transform` rewrites each matched file before it is written. It receives
+the source contents as a `Uint8Array` (a Node.js `Buffer` at runtime) and `{ relativePath, source, destination }`, and returns
+(or resolves to) a string or `Uint8Array`:
+
+```js
+copyPlugin({
+    assets: [
+        {
+            from: './resources/agents',
+            to: './agents',
+            include: '**/*.agent.md',
+            clean: true,
+            transform: contents => new TextDecoder().decode(contents).replace(/^---\n/, '---\nuser-invocable: false\n'),
+        },
+    ],
+});
+```
+
+Transformed files keep the source permissions on POSIX before any `mode` override. Callback
+errors and other return types fail the build, as does transforming a file onto its own source.
 
 ## Destination Permissions
 
