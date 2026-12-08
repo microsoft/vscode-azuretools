@@ -149,6 +149,217 @@ describe('copyPlugin', () => {
         }
     });
 
+    it('cleans destinations before copying on every rebuild', async () => {
+        const { root, write } = await fixture();
+        await write('assets/keep.svg', 'keep');
+        await write('assets/stale.svg', 'stale');
+        await write('extra/extra.svg', 'extra');
+        await write('dist/icons/preexisting.svg', 'preexisting');
+        const ctx = await context(config(root, [
+            { from: 'assets', to: 'icons', clean: true },
+            { from: 'extra', to: 'icons/extra', clean: true },
+        ]));
+        try {
+            await ctx.rebuild();
+            await fs.stat(path.join(root, 'dist/icons/preexisting.svg')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+            await fs.rm(path.join(root, 'assets/stale.svg'));
+            await ctx.rebuild();
+            (await fs.readFile(path.join(root, 'dist/icons/keep.svg'), 'utf8')).should.equal('keep');
+            (await fs.readFile(path.join(root, 'dist/icons/extra/extra.svg'), 'utf8')).should.equal('extra');
+            await fs.stat(path.join(root, 'dist/icons/stale.svg')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+        } finally {
+            await ctx.dispose();
+        }
+    });
+
+    it('cleans only destination files matched by a clean callback', async () => {
+        const { root, write } = await fixture();
+        await write('assets/new.md', 'new');
+        await write('dist/docs/stale.md', 'stale');
+        await write('dist/docs/nested/stale.md', 'stale');
+        await write('dist/docs/generated.json', 'kept');
+        const cleaned: string[] = [];
+        await build(config(root, [{
+            from: 'assets', to: 'docs', clean: relativePath => {
+                cleaned.push(relativePath);
+                return relativePath.endsWith('.md');
+            },
+        }]));
+        cleaned.sort().should.deep.equal(['generated.json', 'nested/stale.md', 'stale.md']);
+        (await fs.readdir(path.join(root, 'dist/docs'), { recursive: true })).map(file => file.replaceAll('\\', '/')).sort()
+            .should.deep.equal(['generated.json', 'nested', 'new.md']);
+    });
+
+    it('rejects clean destinations outside the output directory', async () => {
+        const { root, write } = await fixture();
+        await write('assets/icon.svg', 'icon');
+        await write('outside/kept.svg', 'kept');
+        for (const to of ['.', '../DIST', '..', '../outside', path.join(root, 'outside')]) {
+            await build(config(root, [{ from: 'assets', to, clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
+        }
+        await build(config(root, [{ from: 'dist/assets', to: 'assets', clean: true }])).should.be.rejectedWith(/must not contain the source directory/);
+        await build(config(root, [{ from: 'assets', to: 'bundle.js', clean: true }], { outdir: undefined, outfile: 'dist/single/bundle.js' }))
+            .should.be.rejectedWith(/must not contain the build output file/);
+        await build(config(root, [{ from: 'assets', to: path.join(root, 'dist/icons'), clean: true }], { outdir: undefined, write: false }))
+            .should.be.rejectedWith(/clean requires outdir or outfile/);
+        await fs.mkdir(path.join(root, 'dist'), { recursive: true });
+        await fs.symlink(path.join(root, 'outside'), path.join(root, 'dist/linked'), process.platform === 'win32' ? 'junction' : 'dir');
+        await build(config(root, [{ from: 'assets', to: 'linked', clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
+        await build(config(root, [{ from: 'assets', to: 'linked/icons', clean: true }])).should.be.rejectedWith(/must be inside the build output directory/);
+        (await fs.readdir(path.join(root, 'outside'))).should.deep.equal(['kept.svg']);
+        (await fs.readFile(path.join(root, 'outside/kept.svg'), 'utf8')).should.equal('kept');
+    });
+
+    it('rejects clean destinations containing a linked outfile', async function () {
+        const { root, write } = await fixture();
+        await write('assets/icon.svg', 'icon');
+        await write('dist/assets/bundle.js', 'bundle');
+        try {
+            await fs.symlink(path.join(root, 'dist/assets/bundle.js'), path.join(root, 'dist/bundle.js'), 'file');
+        } catch (error) {
+            // Creating file symlinks on Windows requires Developer Mode or elevation.
+            if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+                this.skip();
+            }
+            throw error;
+        }
+        await build(config(root, [{ from: 'assets', to: 'assets', clean: true }], { outdir: undefined, outfile: 'dist/bundle.js' }))
+            .should.be.rejectedWith(/must not contain the build output file/);
+        (await fs.readFile(path.join(root, 'dist/assets/bundle.js'), 'utf8')).should.equal('bundle');
+    });
+
+    it('cleans before any copyPlugin instance copies', async () => {
+        const { root, write } = await fixture();
+        await write('first/a.svg', 'a');
+        await write('second/b.svg', 'b');
+        await write('dist/icons/stale.svg', 'stale');
+        await write('dist/icons/a/stale.svg', 'stale');
+        const ctx = await context(config(root, [], {
+            plugins: [
+                copyPlugin({ assets: [{ from: 'first', to: 'icons/a', clean: relativePath => relativePath.endsWith('.svg') }] }),
+                copyPlugin({ assets: [{ from: 'second', to: 'icons', clean: true }] }),
+            ],
+        }));
+        try {
+            for (let i = 0; i < 2; i++) {
+                await ctx.rebuild();
+                (await fs.readdir(path.join(root, 'dist/icons'), { recursive: true })).map(file => file.replaceAll('\\', '/')).sort()
+                    .should.deep.equal(['a', 'a/a.svg', 'b.svg']);
+            }
+        } finally {
+            await ctx.dispose();
+        }
+    });
+
+    it('skips excluded paths and files rejected by filter', async () => {
+        const { root, write } = await fixture();
+        await write('generated/upgrade/plan.md', 'plan');
+        await write('generated/upgrade/skills/a/SKILL.md', 'skill');
+        await write('generated/upgrade/notes/skills.md', 'notes');
+        await write('generated/agents/ours.agent.md', 'ours');
+        await write('generated/agents/theirs.agent.md', 'theirs');
+        const filtered: [string, string][] = [];
+        const result = await build(config(root, [
+            { from: 'generated/upgrade', to: 'upgrade', exclude: 'skills' },
+            { from: 'generated/upgrade', to: 'upgrade-glob', exclude: ['skills/**', '*.txt'] },
+            {
+                from: 'generated/agents', to: 'prompts', include: '*.agent.md',
+                filter: (relativePath, source) => {
+                    filtered.push([relativePath, source]);
+                    return Promise.resolve(relativePath !== 'ours.agent.md');
+                },
+            },
+            { from: 'generated/agents', to: 'none', filter: () => false },
+        ]));
+        result.warnings.map(warning => warning.text).should.deep.equal([
+            'copyPlugin: No files matched "**/*" in ' + path.join(root, 'generated/agents') + '.',
+        ]);
+        for (const destination of ['upgrade', 'upgrade-glob']) {
+            (await fs.readFile(path.join(root, 'dist', destination, 'plan.md'), 'utf8')).should.equal('plan');
+            (await fs.readFile(path.join(root, 'dist', destination, 'notes/skills.md'), 'utf8')).should.equal('notes');
+            await fs.stat(path.join(root, 'dist', destination, 'skills')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+        }
+        filtered.sort().should.deep.equal([
+            ['ours.agent.md', path.join(root, 'generated/agents/ours.agent.md')],
+            ['theirs.agent.md', path.join(root, 'generated/agents/theirs.agent.md')],
+        ]);
+        await fs.stat(path.join(root, 'dist/prompts/ours.agent.md')).should.be.rejected.and.eventually.have.property('code', 'ENOENT');
+        (await fs.readFile(path.join(root, 'dist/prompts/theirs.agent.md'), 'utf8')).should.equal('theirs');
+    });
+
+    it('surfaces filter errors and invalid filter results', async () => {
+        const { root, write } = await fixture();
+        await write('skills/run.exe', 'binary');
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: relativePath => { throw new Error(`disallowed skill file: ${relativePath}`); },
+        }])).should.be.rejectedWith(/disallowed skill file: run\.exe/);
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: () => 'yes' as unknown as boolean,
+        }])).should.be.rejectedWith(/filter must return a boolean/);
+        await build(config(root, [{
+            from: 'skills', to: 'skills', filter: true as unknown as () => boolean,
+        }])).should.be.rejectedWith(/filter must be a function/);
+    });
+
+    it('transforms matched file contents', async () => {
+        const { root, write } = await fixture();
+        await write('agents/reviewer.agent.md', '---\nname: reviewer\n---\nBody');
+        await write('agents/nested/binary.bin', Buffer.from([0, 255]));
+        const seen: string[] = [];
+        const result = await build(config(root, [
+            {
+                from: 'agents', to: 'text', include: '**/*.agent.md',
+                transform: (contents, file) => {
+                    seen.push(file.relativePath);
+                    file.destination.should.equal(path.join(root, 'dist/text/reviewer.agent.md'));
+                    return Promise.resolve(new TextDecoder().decode(contents).replace('name: reviewer', 'name: reviewer\ntools: []'));
+                },
+            },
+            {
+                from: 'agents', to: 'binary', include: '**/*.bin',
+                transform: (contents, file) => {
+                    seen.push(file.relativePath);
+                    return Uint8Array.from(contents.reverse());
+                },
+            },
+        ]));
+        result.warnings.should.have.lengthOf(0);
+        seen.should.deep.equal(['reviewer.agent.md', 'nested/binary.bin']);
+        (await fs.readFile(path.join(root, 'dist/text/reviewer.agent.md'), 'utf8')).should.equal('---\nname: reviewer\ntools: []\n---\nBody');
+        (await fs.readFile(path.join(root, 'dist/binary/nested/binary.bin'))).should.deep.equal(Buffer.from([255, 0]));
+        (await fs.readFile(path.join(root, 'agents/reviewer.agent.md'), 'utf8')).should.equal('---\nname: reviewer\n---\nBody');
+    });
+
+    it('surfaces transform errors and refuses to transform a file onto its source', async () => {
+        const { root, write } = await fixture();
+        await write('assets/icon.svg', 'icon');
+        await build(config(root, [{
+            from: 'assets', to: 'icons', transform: () => { throw new Error('transform failed'); },
+        }])).should.be.rejectedWith(/transform failed/);
+        await build(config(root, [{
+            from: 'assets', to: 'icons', transform: () => 42 as unknown as string,
+        }])).should.be.rejectedWith(/must return a string or Uint8Array/);
+        await build(config(root, [{
+            from: 'assets', to: path.join(root, 'assets'), transform: () => 'overwritten',
+        }])).should.be.rejectedWith(/onto its own source/);
+        (await fs.readFile(path.join(root, 'assets/icon.svg'), 'utf8')).should.equal('icon');
+    });
+
+    it('applies source permissions and mode overrides to transformed files on POSIX', async function () {
+        if (process.platform === 'win32') {
+            this.skip();
+        }
+        const { root, write } = await fixture();
+        await write('native/tool', 'tool');
+        await fs.chmod(path.join(root, 'native/tool'), 0o640);
+        await build(config(root, [
+            { from: 'native', to: 'preserved', transform: contents => contents },
+            { from: 'native', to: 'override', transform: contents => contents, mode: current => current | 0o100 },
+        ]));
+        ((await fs.stat(path.join(root, 'dist/preserved/tool'))).mode & 0o7777).should.equal(0o640);
+        ((await fs.stat(path.join(root, 'dist/override/tool'))).mode & 0o7777).should.equal(0o740);
+    });
+
     it('rejects invalid exact permission modes', async () => {
         const { root, write } = await fixture();
         await write('assets/icon.svg', 'icon');

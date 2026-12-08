@@ -10,7 +10,13 @@ import { copyPlugin } from './copyPlugin.js';
 import { getAutoBuildSettings } from './getAutoBuildSettings.js';
 import { sassPlugin } from './sassPlugin.js';
 
-export { copyPlugin, type CopyAsset, type CopyPluginOptions } from './copyPlugin.js';
+export {
+    copyPlugin,
+    type CopyAsset,
+    type CopyPluginOptions,
+    type CopyTransformFile,
+    type CopyTransformResult,
+} from './copyPlugin.js';
 
 export const {
     /**

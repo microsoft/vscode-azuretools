@@ -127,6 +127,7 @@ Extensions must be bundled to improve loading performance and VSIX size. We use 
     1. The next thing to look at is any additional files that are being copied to the output. You will need to use
        the native `copyPlugin` exported from `@microsoft/vscode-azext-eng/esbuild` to move those.
        See usage and migration examples [here](./src/esbuild/README.md#copying-assets).
+       Its `exclude`, `filter`, `clean` and `transform` options replace custom code that skips files, prunes stale copies or rewrites copied files.
     1. The next thing is to look at the externals. These are things you are telling esbuild to *not* bundle. For example,
        the `vscode` module is provided by VS Code itself, and no attempt should be made to bundle it--so it is by default
        an external. **NOTE:** A lot of the time, the externals are no longer needed. Do your research on why it was
