@@ -106,6 +106,58 @@ extends:
               # Publish the package to NPM
               # NOTE: Template references don't support `condition:`, so dryRun must remain a compile-time check here
               - ${{ if eq(parameters.dryRun, false) }}:
+                  # TEMPORARY WORKAROUND: MicroBuild.Publish.yml runs EsrpRelease@14, which only declares a Node20_1
+                  # handler. Agent 5.283.0+ no longer bundles the Node 20 task runner, so the task fails with
+                  # "No compatible Node.js version available for host execution". NodeTaskRunnerInstaller@0 can't
+                  # install Node 20 (it only supports 6/10/16), so manually install the runner where the agent looks
+                  # for it. See https://learn.microsoft.com/azure/devops/pipelines/agents/nodejs-runners
+                  # Remove this step once EsrpRelease supports Node24, per https://github.com/microsoft/vscode-azuretools/issues/2445
+                  - pwsh: |
+                      $runnerDir = Join-Path '$(Agent.HomeDirectory)' 'externals/node20_1/bin'
+                      $runnerPath = Join-Path $runnerDir ($IsWindows ? 'node.exe' : 'node')
+                      if (Test-Path $runnerPath) {
+                          Write-Host "Node 20 task runner already present at $runnerPath"
+                          exit 0
+                      }
+
+                      $arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+                          'X64' { 'x64' }
+                          'Arm64' { 'arm64' }
+                          default { throw "Unsupported architecture: $_" }
+                      }
+                      $baseUrl = 'https://nodejs.org/dist/latest-v20.x'
+                      $tempDir = Join-Path '$(Agent.TempDirectory)' 'node20_1'
+                      New-Item -ItemType Directory -Force -Path $tempDir, $runnerDir | Out-Null
+
+                      $shaSums = (Invoke-WebRequest -Uri "$baseUrl/SHASUMS256.txt" -UseBasicParsing).Content -split "`n"
+                      if ($IsWindows) {
+                          $fileName = "win-$arch/node.exe"
+                      } else {
+                          $platform = $IsMacOS ? 'darwin' : 'linux'
+                          $fileName = ($shaSums | Where-Object { $_ -match "\s(node-v20\.[\d.]+-$platform-$arch\.tar\.gz)$" } | Select-Object -First 1) -replace '^\S+\s+', ''
+                      }
+                      $expectedHash = (($shaSums | Where-Object { $_ -match "\s$([regex]::Escape($fileName))$" } | Select-Object -First 1) -split '\s+')[0]
+                      if (-not $expectedHash) { throw "Could not find SHA-256 for $fileName" }
+
+                      $downloadPath = Join-Path $tempDir (Split-Path $fileName -Leaf)
+                      Invoke-WebRequest -Uri "$baseUrl/$fileName" -OutFile $downloadPath -UseBasicParsing
+                      $actualHash = (Get-FileHash -Path $downloadPath -Algorithm SHA256).Hash
+                      if ($actualHash -ne $expectedHash) { throw "SHA-256 mismatch for $fileName. Expected $expectedHash, got $actualHash" }
+
+                      if ($IsWindows) {
+                          Copy-Item -Path $downloadPath -Destination $runnerPath -Force
+                      } else {
+                          tar -xzf $downloadPath -C $tempDir
+                          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $downloadPath" }
+                          Copy-Item -Path (Join-Path $tempDir ($fileName -replace '\.tar\.gz$', '') 'bin/node') -Destination $runnerPath -Force
+                          chmod +x $runnerPath
+                      }
+
+                      & $runnerPath --version
+                      if ($LASTEXITCODE -ne 0) { throw "Installed Node 20 task runner failed to run" }
+                      Write-Host "Installed Node 20 task runner at $runnerPath"
+                    displayName: "👉 Install Node 20 task runner (temporary ESRP workaround)"
+
                   - template: MicroBuild.Publish.yml@MicroBuildTemplate
                     parameters:
                       intent: PackageDistribution
