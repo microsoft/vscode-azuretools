@@ -73,6 +73,14 @@ extends:
             # TODO: not working, `jobs.job` doesn't support `environment`, only `jobs.deployment` does
             # ${{ if ne(parameters.releaseApprovalEnvironment, '') }}:
             #   environment: ${{ parameters.releaseApprovalEnvironment }}
+            variables:
+              # TEMPORARY WORKAROUND: MicroBuild.Publish.yml runs EsrpRelease@14, which only declares a Node20_1
+              # handler. Agent 5.283.0+ no longer bundles the Node 20 task runner, so the task fails with
+              # "No compatible Node.js version available for host execution". This makes the agent run tasks with
+              # end-of-life Node handlers on Node 24 instead. See https://learn.microsoft.com/azure/devops/pipelines/agents/nodejs-runners
+              # Remove this once EsrpRelease supports Node24, per https://github.com/microsoft/vscode-azuretools/issues/2445
+              - name: AGENT_RESTRICT_EOL_NODE_VERSIONS
+                value: true
             templateContext:
               type: releaseJob
               isProduction: true
