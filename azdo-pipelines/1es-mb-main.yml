@@ -89,6 +89,10 @@ extends:
       ${{ if eq(parameters.isOfficialBuild, true) }}:
         tsa:
           enabled: true
+      eslint:
+        # Since 1ES PT 4.0.241, Guardian ESLint uses the image's Node unless told
+        # otherwise; on VSEng-MicroBuildVSStable that npm cannot install ESLint.
+        nodeVersion: "24.x"
       componentgovernance:
         directoryExclusionPatterns: "**/.vscode-test"
       codeql:

@@ -64,6 +64,11 @@ extends:
   template: azure-pipelines/MicroBuild.1ES.Official.Publish.yml@MicroBuildTemplate
   parameters:
     pool: ${{ parameters.releasePool }}
+    sdl:
+      eslint:
+        # Since 1ES PT 4.0.241, Guardian ESLint uses the image's Node unless told
+        # otherwise; on VSEng-MicroBuildVSStable that npm cannot install ESLint.
+        nodeVersion: "24.x"
     stages:
       - stage: ReleaseStage
         displayName: Release NPM package
