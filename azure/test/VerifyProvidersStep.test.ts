@@ -197,6 +197,27 @@ suite('VerifyProvidersStep', () => {
             assert.deepStrictEqual(registerCalls, ['Microsoft.Bad']);
         });
 
+        test('stops polling another provider after the step has failed', async () => {
+            let slowGetCalls = 0;
+            let rejectBadGet: (error: Error) => void;
+            const badGet = new Promise<Provider>((_, reject) => { rejectBadGet = reject; });
+            providersPrototype.get = (name: string): Promise<Provider> => {
+                if (name === 'Microsoft.Bad') {
+                    return badGet;
+                }
+                if (++slowGetCalls === 2) {
+                    rejectBadGet(new Error('Service unavailable'));
+                }
+                return Promise.resolve({ registrationState: 'Registering' });
+            };
+
+            await assert.rejects(
+                new VerifyProvidersStep(['Microsoft.Bad', 'Microsoft.Slow'], { failFast: true }).execute(context, progress),
+                /"Microsoft\.Bad"/);
+            await new Promise(resolve => originalSetTimeout(resolve, 100));
+            assert.strictEqual(slowGetCalls, 2);
+        });
+
         for (const lateResult of [{ registrationState: 'NotRegistered' }, new Error('Late error')]) {
             test(`ignores another provider after the step has failed: ${lateResult instanceof Error ? 'error' : 'not registered'}`, async () => {
                 let finishSlowGet: () => void;

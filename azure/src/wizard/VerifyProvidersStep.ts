@@ -29,7 +29,7 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
             try {
                 let provider = await client.providers.get(providerName);
                 if (hasFailedFast) {
-                    // The wizard already stopped because of another provider, so don't register this one
+                    // The wizard already stopped because of another provider, so don't continue with this one
                     return;
                 }
 
@@ -44,6 +44,9 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                     const maxTime: number = Date.now() + 30 * 1000;
                     do {
                         await delay(2 * 1000);
+                        if (hasFailedFast) {
+                            return;
+                        }
                         provider = await client.providers.get(providerName);
                     } while (provider.registrationState?.toLowerCase() === 'registering' && Date.now() < maxTime);
 
