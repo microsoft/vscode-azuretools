@@ -132,6 +132,12 @@ suite('VerifyProvidersStep', () => {
                 assertTelemetry('Service unavailable');
             });
 
+            test('records telemetry for a cancellation', async () => {
+                getError = new UserCancelledError();
+                await new VerifyProvidersStep([providerName], options).execute(context, progress);
+                assertTelemetry(getError.message);
+            });
+
             test('continues without telemetry if the provider ends in another state', async () => {
                 states = ['NotRegistered', 'Unregistered'];
                 await new VerifyProvidersStep([providerName], options).execute(context, progress);
@@ -158,9 +164,10 @@ suite('VerifyProvidersStep', () => {
             assertTelemetry('Service unavailable');
         });
 
-        test('does not wrap a cancellation', async () => {
+        test('does not wrap a cancellation or record it as a provider error', async () => {
             getError = new UserCancelledError();
             assert.strictEqual(await getFailFastError(), getError);
+            assertTelemetry(undefined);
         });
 
         test('does not register again if the provider is already registering', async () => {
@@ -189,5 +196,23 @@ suite('VerifyProvidersStep', () => {
                 /"Microsoft\.Bad"/);
             assert.deepStrictEqual(registerCalls, ['Microsoft.Bad']);
         });
+
+        for (const lateResult of [{ registrationState: 'NotRegistered' }, new Error('Late error')]) {
+            test(`ignores another provider after the step has failed: ${lateResult instanceof Error ? 'error' : 'not registered'}`, async () => {
+                let finishSlowGet: () => void;
+                const slowGet = new Promise<Provider>((resolve, reject) => {
+                    finishSlowGet = () => lateResult instanceof Error ? reject(lateResult) : resolve(lateResult);
+                });
+                providersPrototype.get = (name: string): Promise<Provider> => name === 'Microsoft.Slow' ? slowGet : Promise.reject(new Error('Service unavailable'));
+
+                await assert.rejects(
+                    new VerifyProvidersStep(['Microsoft.Bad', 'Microsoft.Slow'], { failFast: true }).execute(context, progress),
+                    /"Microsoft\.Bad"/);
+                finishSlowGet!();
+                await new Promise(resolve => originalSetTimeout(resolve, 10));
+                assert.deepStrictEqual(registerCalls, []);
+                assertTelemetry('Service unavailable');
+            });
+        }
     });
 });

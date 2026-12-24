@@ -24,9 +24,15 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
         progress.report({ message: l10n.t('Registering Providers...') });
 
         const client = await createResourcesClient(context);
+        let hasFailedFast: boolean = false;
         await Promise.all(this._providers.map(async providerName => {
             try {
                 let provider = await client.providers.get(providerName);
+                if (hasFailedFast) {
+                    // The wizard already stopped because of another provider, so don't register this one
+                    return;
+                }
+
                 if (provider.registrationState?.toLowerCase() !== 'registered') {
                     // Don't let a redundant register call fail the wizard if registration is already underway
                     if (!this._failFast || provider.registrationState?.toLowerCase() !== 'registering') {
@@ -48,6 +54,15 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
             } catch (error) {
                 // By default, ignore and continue with wizard. An error here would likely be confusing and un-actionable
                 const perror: IParsedError = parseError(error);
+                if (this._failFast) {
+                    // Only record the failure that stops the wizard, and don't record a cancellation as a provider error
+                    if (hasFailedFast || perror.isUserCancelledError) {
+                        hasFailedFast = true;
+                        throw error;
+                    }
+                    hasFailedFast = true;
+                }
+
                 const maskedErrorMessage: string = maskUserInfo(perror.message, []);
 
                 /**
@@ -62,9 +77,6 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                 context.telemetry.properties.providerErrorV2 = maskedErrorMessage;
 
                 if (this._failFast) {
-                    if (perror.isUserCancelledError) {
-                        throw error;
-                    }
                     throw new Error(l10n.t('Failed to register resource provider "{0}" for subscription "{1}": {2}', providerName, context.subscriptionDisplayName, perror.message), { cause: error });
                 }
             }
