@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Provider, Providers } from '@azure/arm-resources';
-import { createTestActionContext, type ISubscriptionActionContext } from '@microsoft/vscode-azext-utils';
+import { createTestActionContext, UserCancelledError, type ISubscriptionActionContext } from '@microsoft/vscode-azext-utils';
 import * as assert from 'assert';
 import { createResourcesClient } from '../src/clients';
 import { VerifyProvidersStep } from '../src/wizard/VerifyProvidersStep';
@@ -120,6 +120,12 @@ suite('VerifyProvidersStep', () => {
                 assertTelemetry('AuthorizationFailed');
             });
 
+            test('still registers a provider that is already registering', async () => {
+                states = ['Registering', 'Registered'];
+                await new VerifyProvidersStep([providerName], options).execute(context, progress);
+                assert.deepStrictEqual(registerCalls, [providerName]);
+            });
+
             test('swallows a get error and records telemetry', async () => {
                 getError = new Error('Service unavailable');
                 await new VerifyProvidersStep([providerName], options).execute(context, progress);
@@ -150,6 +156,19 @@ suite('VerifyProvidersStep', () => {
             assert.match(error.message, /"Microsoft\.Test".*"Test Subscription".*Service unavailable/);
             assert.strictEqual(error.cause, getError);
             assertTelemetry('Service unavailable');
+        });
+
+        test('does not wrap a cancellation', async () => {
+            getError = new UserCancelledError();
+            assert.strictEqual(await getFailFastError(), getError);
+        });
+
+        test('does not register again if the provider is already registering', async () => {
+            states = ['Registering', 'Registered'];
+            registerError = new Error('AuthorizationFailed');
+            await new VerifyProvidersStep([providerName], { failFast: true }).execute(context, progress);
+            assert.deepStrictEqual(registerCalls, []);
+            assertTelemetry(undefined);
         });
 
         for (const state of ['NotRegistered', 'Unregistering', 'Unregistered', undefined]) {

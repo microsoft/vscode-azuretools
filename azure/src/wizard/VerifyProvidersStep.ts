@@ -28,7 +28,10 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
             try {
                 let provider = await client.providers.get(providerName);
                 if (provider.registrationState?.toLowerCase() !== 'registered') {
-                    await client.providers.register(providerName);
+                    // Don't let a redundant register call fail the wizard if registration is already underway
+                    if (!this._failFast || provider.registrationState?.toLowerCase() !== 'registering') {
+                        await client.providers.register(providerName);
+                    }
 
                     // The register call doesn't actually wait for register to finish, so we will poll for state
                     // Also, creating a resource seems to work even if it's in the 'registering' state (which can last several minutes), so we won't wait longer than 30 seconds
@@ -59,6 +62,9 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                 context.telemetry.properties.providerErrorV2 = maskedErrorMessage;
 
                 if (this._failFast) {
+                    if (perror.isUserCancelledError) {
+                        throw error;
+                    }
                     throw new Error(l10n.t('Failed to register resource provider "{0}" for subscription "{1}": {2}', providerName, context.subscriptionDisplayName, perror.message), { cause: error });
                 }
             }
