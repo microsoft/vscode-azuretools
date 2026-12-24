@@ -12,10 +12,12 @@ import { delay } from '../utils/delay';
 export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends AzureWizardExecuteStep<T> implements types.VerifyProvidersStep<T> {
     public priority: number = 90;
     private _providers: string[];
+    private _failFast: boolean;
 
-    public constructor(providers: string[]) {
+    public constructor(providers: string[], options?: types.VerifyProvidersStepOptions) {
         super();
         this._providers = providers;
+        this._failFast = !!options?.failFast;
     }
 
     public async execute(context: T, progress: Progress<{ message?: string; increment?: number }>): Promise<void> {
@@ -35,9 +37,13 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                         await delay(2 * 1000);
                         provider = await client.providers.get(providerName);
                     } while (provider.registrationState?.toLowerCase() === 'registering' && Date.now() < maxTime);
+
+                    if (this._failFast && !/^(registered|registering)$/i.test(provider.registrationState ?? '')) {
+                        throw new Error(l10n.t('The registration state is "{0}". Register the provider and try again.', provider.registrationState ?? 'Unknown'));
+                    }
                 }
             } catch (error) {
-                // ignore and continue with wizard. An error here would likely be confusing and un-actionable
+                // By default, ignore and continue with wizard. An error here would likely be confusing and un-actionable
                 const perror: IParsedError = parseError(error);
                 const maskedErrorMessage: string = maskUserInfo(perror.message, []);
 
@@ -51,6 +57,10 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                  */
                 context.telemetry.properties.providerError = maskedErrorMessage;
                 context.telemetry.properties.providerErrorV2 = maskedErrorMessage;
+
+                if (this._failFast) {
+                    throw new Error(l10n.t('Failed to register resource provider "{0}" for subscription "{1}": {2}', providerName, context.subscriptionDisplayName, perror.message), { cause: error });
+                }
             }
         }));
     }
