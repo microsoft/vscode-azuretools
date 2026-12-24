@@ -80,6 +80,8 @@ export class VerifyProvidersStep<T extends ISubscriptionActionContext> extends A
                 context.telemetry.properties.providerErrorV2 = maskedErrorMessage;
 
                 if (this._failFast) {
+                    // The error shown to the user includes the subscription name, so keep it out of telemetry
+                    context.valuesToMask.push(context.subscriptionDisplayName);
                     throw new Error(l10n.t('Failed to register resource provider "{0}" for subscription "{1}": {2}', providerName, context.subscriptionDisplayName, perror.message), { cause: error });
                 }
             }

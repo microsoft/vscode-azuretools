@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Provider, Providers } from '@azure/arm-resources';
-import { createTestActionContext, UserCancelledError, type ISubscriptionActionContext } from '@microsoft/vscode-azext-utils';
+import { createTestActionContext, maskUserInfo, UserCancelledError, type ISubscriptionActionContext } from '@microsoft/vscode-azext-utils';
 import * as assert from 'assert';
 import { createResourcesClient } from '../src/clients';
 import { VerifyProvidersStep } from '../src/wizard/VerifyProvidersStep';
@@ -118,6 +118,7 @@ suite('VerifyProvidersStep', () => {
                 registerError = new Error('AuthorizationFailed');
                 await new VerifyProvidersStep([providerName], options).execute(context, progress);
                 assertTelemetry('AuthorizationFailed');
+                assert.deepStrictEqual(context.valuesToMask, []);
             });
 
             test('still registers a provider that is already registering', async () => {
@@ -154,6 +155,14 @@ suite('VerifyProvidersStep', () => {
             assert.strictEqual(error.message, 'Failed to register resource provider "Microsoft.Test" for subscription "Test Subscription": AuthorizationFailed');
             assert.strictEqual(error.cause, registerError);
             assertTelemetry('AuthorizationFailed');
+        });
+
+        test('masks the subscription name in telemetry', async () => {
+            getError = new Error('Service unavailable');
+            const error = await getFailFastError();
+            assert.strictEqual(
+                maskUserInfo(error.message, context.valuesToMask),
+                'Failed to register resource provider "Microsoft.Test" for subscription "---": Service unavailable');
         });
 
         test('throws a get error', async () => {
