@@ -226,6 +226,14 @@ export declare class LocationCache<T> {
     clear(): void;
 }
 
+export interface VerifyProvidersStepOptions {
+    /**
+     * If true, throw an error when a provider can't be registered or doesn't end up in the 'Registered' or 'Registering' state.
+     * By default, the failure is only recorded in telemetry and the wizard continues.
+     */
+    failFast?: boolean;
+}
+
 /**
  * Checks to see if providers (i.e. 'Microsoft.Web') are registered and registers them if they're not
  */
@@ -237,8 +245,9 @@ export declare class VerifyProvidersStep<T extends ISubscriptionActionContext> e
 
     /**
      * @param providers List of providers to verify
+     * @param options Options for how to handle providers that fail to register
      */
-    public constructor(providers: string[]);
+    public constructor(providers: string[], options?: VerifyProvidersStepOptions);
 
     public execute(wizardContext: T, progress: Progress<{ message?: string; increment?: number }>): Promise<void>;
     public shouldExecute(wizardContext: T): boolean;
