@@ -73,11 +73,8 @@ export abstract class WebviewBaseController<Configuration> implements vscode.Dis
         ]
             .join(' ');
 
-        /**
-         * Note to code maintainers:
-         * encodeURIComponent(JSON.stringify(this.configuration)) below is crucial
-         * We want to avoid the webview from crashing when the configuration object contains 'unsupported' bytes
-         */
+        // encodeURIComponent leaves apostrophes unescaped, but they delimit the inline JavaScript string.
+        const initialData = encodeURIComponent(JSON.stringify(this.configuration)).replace(/'/g, '%27');
 
         return `<!DOCTYPE html>
                 <html lang="en">
@@ -94,7 +91,7 @@ export abstract class WebviewBaseController<Configuration> implements vscode.Dis
                             <script type="module" nonce="${nonce}">
                                 window.config = {
                                     ...window.config,
-                                    _initialData: '${encodeURIComponent(JSON.stringify(this.configuration))}'
+                                    _initialData: '${initialData}'
                             };
 
                                 import { render } from "${srcUri}";
